@@ -1,0 +1,7 @@
+# File: .dockerignore
+.git
+.github
+.ccache
+build
+install
+log
