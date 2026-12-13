@@ -1,5 +1,5 @@
 # File: .github/workflows/ci.yml
-# Step 3: build and test on every pull request and on every push to main.
+# Step 4: adds cancellation of superseded runs and a compiler cache (ccache).
 name: CI
 
 on:
@@ -10,6 +10,12 @@ on:
 
 permissions:
   contents: read
+
+# A newer push to the same pull request cancels the run that is still in progress.
+# Runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-test:
@@ -27,13 +33,33 @@ jobs:
       - name: Install dependencies
         run: |
           apt-get update
+          apt-get install -y --no-install-recommends ccache
           rosdep update --rosdistro "${ROS_DISTRO}"
           rosdep install --from-paths src --ignore-src -r -y
+
+      - name: Configure ccache
+        run: |
+          echo "CCACHE_DIR=${GITHUB_WORKSPACE}/.ccache" >> "${GITHUB_ENV}"
+          echo "CCACHE_MAXSIZE=200M" >> "${GITHUB_ENV}"
+
+      - name: Restore ccache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-humble-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: |
+            ccache-humble-${{ runner.arch }}-
 
       - name: Build
         run: |
           source "/opt/ros/${ROS_DISTRO}/setup.bash"
-          colcon build --base-paths src --cmake-args -DCMAKE_BUILD_TYPE=Release
+          colcon build --base-paths src --cmake-args \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Show ccache statistics
+        run: ccache --show-stats
 
       - name: Test
         run: |
