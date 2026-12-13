@@ -1,0 +1,79 @@
+# File: .github/workflows/ci.yml
+# Step 4: adds cancellation of superseded runs and a compiler cache (ccache).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request cancels the run that is still in progress.
+# Runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-test:
+    name: build-test
+    runs-on: ubuntu-24.04
+    container:
+      image: ros:humble
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ccache
+          rosdep update --rosdistro "${ROS_DISTRO}"
+          rosdep install --from-paths src --ignore-src -r -y
+
+      - name: Configure ccache
+        run: |
+          echo "CCACHE_DIR=${GITHUB_WORKSPACE}/.ccache" >> "${GITHUB_ENV}"
+          echo "CCACHE_MAXSIZE=200M" >> "${GITHUB_ENV}"
+
+      - name: Restore ccache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-humble-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: |
+            ccache-humble-${{ runner.arch }}-
+
+      - name: Build
+        run: |
+          source "/opt/ros/${ROS_DISTRO}/setup.bash"
+          colcon build --base-paths src --cmake-args \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Show ccache statistics
+        run: ccache --show-stats
+
+      - name: Test
+        run: |
+          source "/opt/ros/${ROS_DISTRO}/setup.bash"
+          colcon test --base-paths src --event-handlers console_cohesion+
+          colcon test-result --verbose
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-results
+          path: |
+            build/*/test_results/**/*.xml
+            build/*/pytest.xml
+            log/
+          if-no-files-found: warn
