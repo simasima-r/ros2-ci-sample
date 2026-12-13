@@ -1,0 +1,77 @@
+# File: .github/workflows/docker.yml
+# Step 7: build the runtime image for x86 and ARM on native runners,
+# push both to the GitHub Container Registry and publish one multi-arch tag.
+name: Docker
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    name: build-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set image name and tag
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "${GITHUB_ENV}"
+          echo "REF_TAG=${GITHUB_REF_NAME//\//-}" >> "${GITHUB_ENV}"
+
+      - name: Log in to the GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+
+      - name: Build image
+        run: |
+          docker build \
+            --target runtime \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t "${IMAGE}:${REF_TAG}-${{ matrix.arch }}" \
+            .
+
+      - name: Push image
+        run: docker push "${IMAGE}:${REF_TAG}-${{ matrix.arch }}"
+
+  manifest:
+    name: manifest
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Set image name and tag
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "${GITHUB_ENV}"
+          echo "REF_TAG=${GITHUB_REF_NAME//\//-}" >> "${GITHUB_ENV}"
+
+      - name: Log in to the GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+
+      - name: Publish multi-arch tag
+        run: |
+          docker buildx imagetools create \
+            -t "${IMAGE}:${REF_TAG}" \
+            "${IMAGE}:${REF_TAG}-amd64" \
+            "${IMAGE}:${REF_TAG}-arm64"
+          docker buildx imagetools inspect "${IMAGE}:${REF_TAG}"
